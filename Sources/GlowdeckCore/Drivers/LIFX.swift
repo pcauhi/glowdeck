@@ -46,6 +46,7 @@ public final class LIFXLight: LightDevice, @unchecked Sendable {
     private var color = RGB.white
     private var bri = 1.0
     private var seq: UInt8 = 0
+    private var lastLabel = ""
     var lastSeen = Date()
 
     init(mac: [UInt8], host: String, socket: UDPSocket) {
@@ -62,10 +63,11 @@ public final class LIFXLight: LightDevice, @unchecked Sendable {
         socket?.send(Data(LIFXProtocol.packet(t, target: mac, sequence: seq, payload: payload)), to: host, port: LIFXProtocol.port)
     }
 
+    /// Runs on the provider's queue.
     func gotLabel(_ label: String) {
-        guard !label.isEmpty, label != name else { return }
-        name = label
-        changed()
+        guard !label.isEmpty, label != lastLabel else { return }
+        lastLabel = label
+        updateMetadata { [self] in name = label }
     }
 
     public override func setPower(_ on: Bool) {

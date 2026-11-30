@@ -26,7 +26,7 @@ struct DashboardView: View {
                             .tag(Page.lights(.room(room.id)))
                             .contextMenu {
                                 Button("Delete room", role: .destructive) {
-                                    lights.rooms.removeAll { $0.id == room.id }
+                                    lights.deleteRoom(room.id)
                                     page = .lights(.all)
                                 }
                             }
@@ -168,7 +168,10 @@ struct DeviceCard: View {
                         ForEach(lights.rooms) { r in Button(r.name) { lights.move(device, to: r) } }
                     }
                     Button("Rename…") { newName = lights.displayName(device); renaming = true }
-                    Button("Identify") { identify() }
+                    Button("Identify") { lights.identify(device) }
+                    if !device.isReachable {
+                        Button("Forget light", role: .destructive) { lights.forget(device) }
+                    }
                     Divider()
                     Text(device.model)
                 } label: { Image(systemName: "ellipsis") }
@@ -192,16 +195,6 @@ struct DeviceCard: View {
         case .effect: return "\(s.effect.title) · \(Int(s.brightness * 100))%"
         case .native: return (s.nativeEffect?.name ?? "Built-in") + " · \(Int(s.brightness * 100))%"
         }
-    }
-
-    /// Blink the light white three times, then restore.
-    private func identify() {
-        for i in 0..<6 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.35) {
-                if i % 2 == 0 { device.setColor(.white); device.setBrightness(1) } else { device.setColor(.black) }
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { lights.update(.device(device.id)) { _ in } ; lights.reapplyAll() }
     }
 }
 

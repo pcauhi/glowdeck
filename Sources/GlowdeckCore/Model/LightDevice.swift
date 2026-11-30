@@ -39,7 +39,11 @@ public enum DeviceKind: String, Codable, Sendable {
 /// One controllable light. Drivers subclass this and override the `set…` methods.
 ///
 /// All `set…` calls are fire-and-forget and must never block the caller: drivers
-/// do their I/O on `queue`. Drivers call `changed()` when name/reachability changes.
+/// do their I/O on `queue`.
+///
+/// Metadata (`name`, `model`, `ledCount`, `nativeEffects`, `isReachable`) is only written and read on the
+/// main thread. Drivers change it from any queue through `updateMetadata(_:)` and `setReachable(_:)`,
+/// which hop to main and notify the manager.
 open class LightDevice: Identifiable, @unchecked Sendable {
     /// Stable across launches, e.g. `robobloq:usb:0x02121000`, `lifx:d073d5aabbcc`.
     public let id: String
@@ -55,9 +59,10 @@ open class LightDevice: Identifiable, @unchecked Sendable {
     public internal(set) var address: String
     public internal(set) var isReachable: Bool = true
 
-    /// Set by the manager; called on any queue.
+    /// Set by the manager; called on the main thread.
     public var onChange: (() -> Void)?
-    /// Set by the manager; the device came back (re-plugged, woke up) and needs its state re-applied.
+    /// Set by the manager; called on the main thread. The device came back (re-plugged, woke up) and needs
+    /// its state re-applied.
     public var onNeedsReapply: (() -> Void)?
 
     public let queue: DispatchQueue
@@ -89,13 +94,29 @@ open class LightDevice: Identifiable, @unchecked Sendable {
     /// Release any OS resources (USB handles, sockets) before the Mac sleeps.
     open func suspend() {}
 
-    public func changed() { onChange?() }
+    /// Change metadata from any queue: runs `body` on the main thread, then notifies the manager.
+    public func updateMetadata(_ body: @escaping () -> Void = {}) {
+        onMain { [self] in
+            body()
+            onChange?()
+        }
+    }
 
-    func setReachable(_ r: Bool) {
-        guard r != isReachable else { return }
-        isReachable = r
-        changed()
-        if r { onNeedsReapply?() }
+    public func changed() { updateMetadata() }
+
+    /// Report reachability from any queue. `force` re-applies state even if it was already reachable
+    /// (the light reconnected without us noticing it was gone, e.g. a reopened USB handle).
+    func setReachable(_ r: Bool, force: Bool = false) {
+        onMain { [self] in
+            guard r != isReachable || (force && r) else { return }
+            isReachable = r
+            onChange?()
+            if r { onNeedsReapply?() }
+        }
+    }
+
+    private func onMain(_ body: @escaping () -> Void) {
+        if Thread.isMainThread { body() } else { DispatchQueue.main.async(execute: body) }
     }
 }
 
@@ -104,6 +125,12 @@ public protocol DeviceProvider: AnyObject {
     var family: String { get }
     /// Called once at launch.
     func start(_ context: ProviderContext)
-    /// User pressed "Scan" or the network changed.
+    /// Cheap periodic re-broadcast of discovery (every minute).
     func scan()
+    /// User pressed "Scan" or the Mac woke: look harder (e.g. restart Bonjour browsing). Defaults to `scan()`.
+    func rescan()
+}
+
+extension DeviceProvider {
+    public func rescan() { scan() }
 }
