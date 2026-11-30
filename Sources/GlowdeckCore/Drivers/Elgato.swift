@@ -59,7 +59,8 @@ public final class ElgatoProvider: DeviceProvider {
         bonjour.browse("_elg._tcp") { [weak self] svc in self?.probe("http://\(svc.host):\(svc.port)") }
     }
 
-    public func scan() {}
+    public func scan() {}  // Bonjour browsing is continuous
+    public func rescan() { bonjour.restart() }
 
     private func probe(_ base: String) {
         HTTP.request("GET", "\(base)/elgato/accessory-info") { [weak self] obj, _ in

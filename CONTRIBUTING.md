@@ -29,7 +29,8 @@ public final class AcmeLight: LightDevice, @unchecked Sendable {
 public final class AcmeProvider: DeviceProvider {
     public let family = "Acme"
     public func start(_ ctx: ProviderContext) { /* discover, then ctx.found(AcmeLight(...)) */ }
-    public func scan() { /* re-broadcast discovery */ }
+    public func scan() { /* re-broadcast discovery (every minute) */ }
+    // Optional: rescan() for the Scan button / wake, e.g. restart Bonjour browsing. Defaults to scan().
 }
 ```
 
@@ -37,6 +38,7 @@ Then add the provider to the list in `LightManager.init`.
 
 Rules of thumb:
 
+- **Metadata lives on the main thread.** Change `name`, `model`, `ledCount` or `nativeEffects` with `updateMetadata { … }` and reachability with `setReachable(_:)`; both are safe from any queue.
 - **Never block the caller.** Do I/O on `queue` (every device has one), or use `HTTP.request` / `UDPSocket`.
 - **Coalesce writes** for slow devices with `HTTP.Coalescer` so slider drags don't pile up.
 - **Pairing** (buttons, tokens): call `ctx.needsPairing(Pairing(...))`, store secrets with `Credentials.set`, never in `state.json`.

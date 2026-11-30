@@ -12,8 +12,8 @@ public final class NanoleafLight: LightDevice, @unchecked Sendable {
                    capabilities: [.color, .brightness, .nativeEffects], maxFPS: 5, address: base)
         HTTP.request("GET", "\(base)/effects/effectsList") { [weak self] obj, _ in
             guard let self, let list = obj as? [String] else { return }
-            self.nativeEffects = list.map { NativeEffect(id: "nl.\($0)", name: $0) }
-            self.changed()
+            let effects = list.map { NativeEffect(id: "nl.\($0)", name: $0) }
+            self.updateMetadata { self.nativeEffects = effects }
         }
     }
 
@@ -58,7 +58,8 @@ public final class NanoleafProvider: DeviceProvider {
         }
     }
 
-    public func scan() {}
+    public func scan() {}  // Bonjour browsing is continuous
+    public func rescan() { bonjour.restart() }
 
     private func found(id: String, host: String, name: String, model: String) {
         guard !known.contains(id) else { return }

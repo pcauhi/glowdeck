@@ -15,9 +15,9 @@ public final class WLEDLight: LightDevice, @unchecked Sendable {
                    ledCount: max(1, ledCount), maxFPS: 30, address: host)
         HTTP.request("GET", "http://\(host)/json/effects") { [weak self] obj, _ in
             guard let self, let names = obj as? [String] else { return }
-            self.nativeEffects = names.enumerated().filter { $0.element != "RSVD" && $0.element != "-" }
+            let effects = names.enumerated().filter { $0.element != "RSVD" && $0.element != "-" }
                 .map { NativeEffect(id: "wled.\($0.offset)", name: $0.element) }
-            self.changed()
+            self.updateMetadata { self.nativeEffects = effects }
         }
     }
 
@@ -78,7 +78,8 @@ public final class WLEDProvider: DeviceProvider {
         bonjour.browse("_wled._tcp") { [weak self] svc in self?.probe(svc.host) }
     }
 
-    public func scan() {}
+    public func scan() {}  // Bonjour browsing is continuous
+    public func rescan() { bonjour.restart() }
 
     private func probe(_ host: String) {
         HTTP.request("GET", "http://\(host)/json/info") { [weak self] obj, _ in

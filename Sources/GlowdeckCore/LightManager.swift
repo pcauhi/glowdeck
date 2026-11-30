@@ -31,12 +31,29 @@ public final class LightManager: ObservableObject {
     private let providers: [DeviceProvider]
     private let renderQueue = DispatchQueue(label: "glowdeck.render", qos: .userInteractive)
     private var renderTimer: DispatchSourceTimer?
+    /// The render timer only runs while some light shows an effect we stream; otherwise it's suspended.
+    private var renderTimerRunning = false
     private var healthTimer: Timer?
+    private var healthTicks = 0
     private var observers: [NSObjectProtocol] = []
     private var saveWork: DispatchWorkItem?
+    /// True while `load()` assigns stored values, so the property observers don't save or re-apply half-loaded state.
+    private var isLoading = false
+    /// Lights the render loop leaves alone for a moment (identify blink).
+    private var paused = Set<String>()
+
+    /// What the render loop needs from a device, copied on the main thread so `tick` never reads
+    /// device metadata that drivers change elsewhere.
+    private struct RenderDevice {
+        let device: LightDevice
+        let id: String
+        let ledCount: Int
+        let maxFPS: Double
+        let perLED: Bool
+    }
 
     // Render-thread copies (only touched on renderQueue).
-    private nonisolated(unsafe) var rDevices: [LightDevice] = []
+    private nonisolated(unsafe) var rDevices: [RenderDevice] = []
     private nonisolated(unsafe) var rStates: [String: LightState] = [:]
     private nonisolated(unsafe) var rActive = true
     private nonisolated(unsafe) var rPhase: [String: Double] = [:]
@@ -62,6 +79,14 @@ public final class LightManager: ObservableObject {
         load()
     }
 
+    deinit {
+        // libdispatch traps when a suspended or never-activated source is released.
+        if let t = renderTimer {
+            t.cancel()
+            if !renderTimerRunning { t.resume() }
+        }
+    }
+
     // MARK: - Lifecycle
 
     public func start() {
@@ -74,21 +99,29 @@ public final class LightManager: ObservableObject {
         let t = DispatchSource.makeTimerSource(queue: renderQueue)
         t.schedule(deadline: .now(), repeating: .milliseconds(33), leeway: .milliseconds(4))
         t.setEventHandler { [weak self] in self?.tick() }
-        t.resume()
-        renderTimer = t
+        renderTimer = t  // resumed by syncRender when an effect needs it
 
         healthTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.devices.forEach { $0.healthCheck() } }
+            Task { @MainActor in self?.healthTick() }
         }
         // Re-scan the network now and then so lights that join later show up.
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.scan() }
+            Task { @MainActor in self?.providers.forEach { $0.scan() } }
         }
         observeSleep()
+        syncRender()
     }
 
+    /// Every 10 s normally; every 60 s while the lights are off anyway (displays asleep, master off).
+    private func healthTick() {
+        healthTicks += 1
+        guard (masterPower && !displaysAsleep) || healthTicks % 6 == 0 else { return }
+        devices.forEach { $0.healthCheck() }
+    }
+
+    /// Look for lights again (Scan button, wake): re-broadcasts and restarts Bonjour browsing.
     public func scan() {
-        providers.forEach { $0.scan() }
+        providers.forEach { $0.rescan() }
     }
 
     private func observeSleep() {
@@ -121,9 +154,15 @@ public final class LightManager: ObservableObject {
     // MARK: - Devices
 
     private func add(_ d: LightDevice) {
-        d.onChange = { [weak self] in Task { @MainActor in self?.objectWillChange.send() } }
+        // Both are called on the main thread (see LightDevice.updateMetadata / setReachable).
+        d.onChange = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.objectWillChange.send()
+                self?.syncRender()
+            }
+        }
         d.onNeedsReapply = { [weak self, weak d] in
-            Task { @MainActor in if let d { self?.apply(to: d) } }
+            MainActor.assumeIsolated { if let d { self?.apply(to: d) } }
         }
         if let i = devices.firstIndex(where: { $0.id == d.id }) {
             devices[i] = d  // same light, new handle (USB re-plug / KVM switch)
@@ -158,6 +197,26 @@ public final class LightManager: ObservableObject {
     }
 
     public func room(of d: LightDevice) -> Room? { rooms.first { $0.deviceIDs.contains(d.id) } }
+
+    /// Remove a room; anything targeting it falls back to all lights.
+    public func deleteRoom(_ id: UUID) {
+        if target == .room(id) { target = .all }
+        rooms.removeAll { $0.id == id }
+    }
+
+    /// Drop a light (usually an offline one) and everything remembered about it.
+    /// It comes back as a new light if it's discovered again.
+    public func forget(_ d: LightDevice) {
+        d.onChange = nil
+        d.onNeedsReapply = nil
+        devices.removeAll { $0.id == d.id }
+        states[d.id] = nil
+        customNames[d.id] = nil
+        for i in rooms.indices { rooms[i].deviceIDs.removeAll { $0 == d.id } }
+        if target == .device(d.id) { target = .all }
+        syncRender()
+        save()
+    }
 
     public func move(_ d: LightDevice, to room: Room?) {
         for i in rooms.indices { rooms[i].deviceIDs.removeAll { $0 == d.id } }
@@ -199,8 +258,32 @@ public final class LightManager: ObservableObject {
     }
 
     public func reapplyAll() {
+        guard !isLoading else { return }
         syncRender()
         devices.forEach { apply(to: $0) }
+    }
+
+    /// Push one light's whole state to the hardware again.
+    public func reapply(_ d: LightDevice) {
+        apply(to: d)
+    }
+
+    /// Blink a light white three times, then restore it. The render loop leaves it alone meanwhile.
+    public func identify(_ d: LightDevice) {
+        guard !paused.contains(d.id) else { return }
+        paused.insert(d.id)
+        syncRender()
+        for i in 0..<6 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.35) {
+                if i % 2 == 0 { d.setColor(.white); d.setBrightness(1) } else { d.setColor(.black) }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            guard let self else { return }
+            paused.remove(d.id)
+            syncRender()
+            if let current = devices.first(where: { $0.id == d.id }) { reapply(current) }
+        }
     }
 
     private var effectivelyOn: Bool { masterPower && !(followDisplaySleep && displaysAsleep) }
@@ -237,11 +320,41 @@ public final class LightManager: ObservableObject {
     // MARK: - Render loop
 
     private func syncRender() {
-        let ds = devices, st = states, active = effectivelyOn
+        let ds = devices.filter { $0.isReachable && !paused.contains($0.id) }.map {
+            RenderDevice(device: $0, id: $0.id, ledCount: $0.ledCount, maxFPS: $0.maxFPS, perLED: $0.capabilities.contains(.perLED))
+        }
+        let st = states, active = effectivelyOn
+        let animating = active && ds.contains { st[$0.id].map { $0.power && $0.mode == .effect } ?? false }
         renderQueue.async { [weak self] in
-            self?.rDevices = ds
-            self?.rStates = st
-            self?.rActive = active
+            guard let self else { return }
+            rDevices = ds
+            rStates = st
+            rActive = active
+            // Nothing to animate: publish the still previews once, after any tick already queued.
+            if active && !animating {
+                var still: [String: [RGB]] = [:]
+                for d in ds { if let s = st[d.id], let p = Self.stillPreview(s) { still[d.id] = p } }
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.previews.push(still) }
+                }
+            }
+        }
+        setRenderTimer(running: animating)
+    }
+
+    private func setRenderTimer(running: Bool) {
+        guard let renderTimer, running != renderTimerRunning else { return }
+        renderTimerRunning = running
+        if running { renderTimer.resume() } else { renderTimer.suspend() }
+    }
+
+    /// Preview of a light that isn't streaming an effect.
+    private nonisolated static func stillPreview(_ s: LightState) -> [RGB]? {
+        guard s.power else { return nil }
+        switch s.mode {
+        case .solid: return [s.color]
+        case .native: return [s.color, s.color2]
+        case .effect: return nil
         }
     }
 
@@ -255,23 +368,21 @@ public final class LightManager: ObservableObject {
         var newPreview: [String: [RGB]] = [:]
         let wantPreview = now - rLastPreview > 0.1
 
-        for d in rDevices where d.isReachable {
+        for d in rDevices {
             guard let s = rStates[d.id], s.power else { continue }
             switch s.mode {
-            case .solid:
-                if wantPreview { newPreview[d.id] = [s.color] }
-            case .native:
-                if wantPreview { newPreview[d.id] = [s.color, s.color2] }
+            case .solid, .native:
+                if wantPreview { newPreview[d.id] = Self.stillPreview(s) }
             case .effect:
                 let phase = (rPhase[d.id] ?? 0) + dt * Effect.rate(forSpeed: s.speed)
                 rPhase[d.id] = phase
                 // Bulbs get a spot along the house so waves travel from light to light.
-                let offset = d.ledCount <= 1 ? Double(bulbs.firstIndex { $0 === d } ?? 0) / Double(max(1, bulbs.count)) : 0
+                let offset = d.ledCount <= 1 ? Double(bulbs.firstIndex { $0.id == d.id } ?? 0) / Double(max(1, bulbs.count)) : 0
                 let span = d.ledCount <= 1 ? 0 : 1
                 let frame = s.effect.frame(count: d.ledCount, offset: offset, span: Double(span), phase: phase, s.color, s.color2)
                 if now - (rLastSent[d.id] ?? 0) >= 1 / d.maxFPS {
                     rLastSent[d.id] = now
-                    if d.capabilities.contains(.perLED) { d.setFrame(frame) } else { d.setColor(RGB.average(frame)) }
+                    if d.perLED { d.device.setFrame(frame) } else { d.device.setColor(RGB.average(frame)) }
                 }
                 if wantPreview { newPreview[d.id] = frame.count > 24 ? stride(from: 0, to: frame.count, by: frame.count / 24).map { frame[$0] } : frame }
             }
@@ -299,6 +410,8 @@ public final class LightManager: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: Self.storeURL),
               let s = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        isLoading = true
+        defer { isLoading = false }
         states = s.states
         rooms = s.rooms
         target = s.target
@@ -309,6 +422,7 @@ public final class LightManager: ObservableObject {
     }
 
     private func save() {
+        guard !isLoading else { return }
         saveWork?.cancel()
         let s = Stored(states: states, rooms: rooms, target: target, followDisplaySleep: followDisplaySleep,
                        masterPower: masterPower, lastUsed: lastUsed, customNames: customNames)

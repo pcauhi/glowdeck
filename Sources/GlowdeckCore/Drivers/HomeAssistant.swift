@@ -64,6 +64,10 @@ public final class HomeAssistantProvider: DeviceProvider {
     private let bonjour = Bonjour()
     private var loaded = Set<String>()
     private var offered = Set<String>()
+    /// base → token of connected instances, and the entities already reported.
+    private var tokens: [String: String] = [:]
+    private var knownEntities = Set<String>()
+    private let lock = NSLock()
     private var ctx: ProviderContext?
     public init() {}
 
@@ -81,12 +85,20 @@ public final class HomeAssistantProvider: DeviceProvider {
         offer(base: nil, name: "Home Assistant")
     }
 
-    public func scan() {}
+    public func scan() {}  // Bonjour browsing is continuous
+
+    /// Browse again and pick up lights added to Home Assistant since launch.
+    public func rescan() {
+        bonjour.restart()
+        lock.lock(); let known = tokens; lock.unlock()
+        for (base, token) in known { load(base: base, token: token) }
+    }
 
     /// Offer a pairing card. `base == nil` asks the user for the URL too ("http://homeassistant.local:8123 TOKEN").
     private func offer(base: String?, name: String) {
         let id = "ha:\(base ?? "manual")"
-        guard !offered.contains(id), base.map({ !loaded.contains($0) }) ?? true else { return }
+        lock.lock(); let isLoaded = base.map { loaded.contains($0) } ?? false; lock.unlock()
+        guard !offered.contains(id), !isLoaded else { return }
         offered.insert(id)
         let prompt = base == nil ? "URL and token, e.g. http://homeassistant.local:8123 eyJhbGci…" : "Long-lived access token"
         ctx?.needsPairing(Pairing(
@@ -116,7 +128,7 @@ public final class HomeAssistantProvider: DeviceProvider {
     }
 
     private func load(base: String, token: String) {
-        loaded.insert(base)
+        lock.lock(); loaded.insert(base); tokens[base] = token; lock.unlock()
         HTTP.request("GET", "\(base)/api/states", headers: ["Authorization": "Bearer \(token)"]) { [weak self] obj, _ in
             guard let self, let states = obj as? [[String: Any]] else { return }
             for s in states {
@@ -124,6 +136,8 @@ public final class HomeAssistantProvider: DeviceProvider {
                 let attrs = s.dict("attributes") ?? [:]
                 // Skip HA light groups that just wrap other lights.
                 if attrs["entity_id"] is [String] { continue }
+                self.lock.lock(); let isNew = self.knownEntities.insert("\(base)|\(entity)").inserted; self.lock.unlock()
+                guard isNew else { continue }
                 self.ctx?.found(HALight(base: base, token: token, entity: entity,
                                         name: attrs.str("friendly_name") ?? entity,
                                         modes: attrs["supported_color_modes"] as? [String] ?? [],

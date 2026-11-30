@@ -148,18 +148,38 @@ public enum HTTP {
 public final class Bonjour: @unchecked Sendable {
     public struct Service { public var name: String; public var host: String; public var port: UInt16; public var txt: [String: String] }
 
-    private var browsers: [NWBrowser] = []
+    private var browsers: [(type: String, found: (Service) -> Void, browser: NWBrowser)] = []
     private let queue = DispatchQueue(label: "glowdeck.bonjour")
 
     public init() {}
 
     public func browse(_ type: String, found: @escaping (Service) -> Void) {
+        queue.async { [self] in browsers.append((type, found, start(type, found: found))) }
+    }
+
+    /// Start every browse over, so each service on the network is reported (and resolved) again.
+    public func restart() {
+        queue.async { [self] in
+            browsers = browsers.map { b in
+                b.browser.cancel()
+                return (b.type, b.found, start(b.type, found: b.found))
+            }
+        }
+    }
+
+    private func start(_ type: String, found: @escaping (Service) -> Void) -> NWBrowser {
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: "local."), using: .tcp)
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            for r in results { self?.resolve(r, found: found) }
+        // Only resolve what's new or changed (a TXT or interface change), not every service on each change.
+        b.browseResultsChangedHandler = { [weak self] _, changes in
+            for change in changes {
+                switch change {
+                case .added(let r), .changed(old: _, new: let r, flags: _): self?.resolve(r, found: found)
+                default: break
+                }
+            }
         }
         b.start(queue: queue)
-        browsers.append(b)
+        return b
     }
 
     private func resolve(_ result: NWBrowser.Result, found: @escaping (Service) -> Void) {

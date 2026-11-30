@@ -9,6 +9,8 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
     private var lastReply = Date.distantPast
     private var opened = false
     private var missedChecks = 0
+    /// LED count as the bar reported it; the queue's own copy (`ledCount` is main-thread metadata).
+    private var barLEDs = 75
 
     fileprivate init(hid: IOHIDDevice, location: Int) {
         self.hid = hid
@@ -42,7 +44,7 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
         queue.async { [self] in
             opened = IOHIDDeviceOpen(hid, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess
             send(RobobloqProtocol.readInfo(seq: nextSeq()))
-            if opened { isReachable = false; setReachable(true) }
+            if opened { setReachable(true, force: true) }
         }
     }
 
@@ -58,10 +60,12 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
             lastReply = Date()
             missedChecks = 0
             log.debug("robobloq reply action=\(report.count > 4 ? report[4] : 0, privacy: .public)")
-            if let info = RobobloqProtocol.parseInfo(report), info.ledCount > 0, info.ledCount != ledCount {
-                ledCount = info.ledCount
-                model = "USB light bar · \(info.ledCount) LEDs · fw \(info.firmware)"
-                changed()
+            if let info = RobobloqProtocol.parseInfo(report), info.ledCount > 0, info.ledCount != barLEDs {
+                barLEDs = info.ledCount
+                updateMetadata { [self] in
+                    ledCount = info.ledCount
+                    model = "USB light bar · \(info.ledCount) LEDs · fw \(info.firmware)"
+                }
             }
         }
     }
@@ -76,7 +80,7 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
     }
 
     public override func setColor(_ color: RGB) {
-        queue.async { [self] in send(RobobloqProtocol.solid(color, ledCount: ledCount, seq: nextSeq())) }
+        queue.async { [self] in send(RobobloqProtocol.solid(color, ledCount: barLEDs, seq: nextSeq())) }
     }
 
     public override func setFrame(_ colors: [RGB]) {
@@ -86,7 +90,7 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
     public override func startNativeEffect(_ effect: NativeEffect, speed: Double, color: RGB) {
         guard let i = nativeEffects.firstIndex(of: effect) else { return }
         queue.async { [self] in
-            send(RobobloqProtocol.solid(color, ledCount: ledCount, seq: nextSeq()))
+            send(RobobloqProtocol.solid(color, ledCount: barLEDs, seq: nextSeq()))
             Thread.sleep(forTimeInterval: 0.03)
             send(RobobloqProtocol.effectSpeed(speed, seq: nextSeq()))
             send(RobobloqProtocol.builtinEffect(UInt8(i), seq: nextSeq()))
@@ -108,8 +112,7 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
                 log.notice("robobloq health check: 3 missed replies, reopening")
                 if opened { IOHIDDeviceClose(hid, IOOptionBits(kIOHIDOptionsTypeNone)) }
                 opened = IOHIDDeviceOpen(hid, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess
-                isReachable = false
-                setReachable(opened)
+                setReachable(opened, force: true)
             }
         }
     }

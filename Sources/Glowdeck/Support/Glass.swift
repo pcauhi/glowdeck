@@ -71,16 +71,19 @@ struct SectionLabel: View {
 }
 
 /// Glowing horizontal bar of LED colours.
+///
+/// Redrawn up to 10×/s while an effect runs, so it stays cheap: no implicit animation (it would animate at
+/// display refresh rate between every frame) and a faint wider capsule as the glow instead of a blurred shadow.
 struct LEDBar: View {
     var colors: [RGB]
     var height: CGFloat = 6
     var body: some View {
         let cs = colors.isEmpty ? [Color.gray.opacity(0.3)] : colors.map { Color($0) }
+        let fill = LinearGradient(colors: cs.count == 1 ? [cs[0], cs[0]] : cs, startPoint: .leading, endPoint: .trailing)
         Capsule()
-            .fill(LinearGradient(colors: cs.count == 1 ? [cs[0], cs[0]] : cs, startPoint: .leading, endPoint: .trailing))
+            .fill(fill)
             .frame(height: height)
-            .shadow(color: (cs.first ?? .clear).opacity(0.7), radius: height * 1.2)
-            .animation(.linear(duration: 0.1), value: colors)
+            .background(Capsule().fill(fill).opacity(colors.isEmpty ? 0 : 0.3).padding(.vertical, -height * 0.5).padding(.horizontal, -height * 0.25))
     }
 }
 
@@ -166,15 +169,28 @@ struct LiveTintedIcon: View {
 }
 
 /// Soft glow of the current light colours behind the dashboard glass.
+///
+/// It sits behind every glass panel, so each change makes all of them re-sample the backdrop. It therefore
+/// doesn't observe the store (10×/s) but samples it every few seconds, without animating.
 struct AmbientGlow: View {
-    @EnvironmentObject var previews: PreviewStore
+    let previews: PreviewStore
     var deviceIDs: [String]
+    @State private var cs: [RGB] = []
+
     var body: some View {
-        let cs = deviceIDs.compactMap { previews.colors[$0].map(RGB.average) }
         let colors = cs.isEmpty ? [Color.gray.opacity(0.2), .clear] : cs.map { Color($0).opacity(0.35) } + [.clear]
         LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
             .blur(radius: 60)
             .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: cs)
+            .onAppear(perform: sample)
+            .onChange(of: deviceIDs) { sample() }
+            .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in sample() }
+    }
+
+    private func sample() {
+        // Rounded so effects that drift slowly don't redraw the backdrop on every sample.
+        let next = deviceIDs.compactMap { previews.colors[$0].map(RGB.average) }
+            .map { RGB($0.r & 0xF0, $0.g & 0xF0, $0.b & 0xF0) }
+        if next != cs { cs = next }
     }
 }

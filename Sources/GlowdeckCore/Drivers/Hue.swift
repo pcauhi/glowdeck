@@ -63,6 +63,10 @@ public final class HueProvider: DeviceProvider {
     public let family = "Philips Hue"
     private let bonjour = Bonjour()
     private var bridges = Set<String>()
+    /// host → username of every paired bridge, and the lights already reported.
+    private var paired: [String: String] = [:]
+    private var knownLights = Set<String>()
+    private let lock = NSLock()
     private var ctx: ProviderContext?
     public init() {}
 
@@ -73,7 +77,14 @@ public final class HueProvider: DeviceProvider {
         }
     }
 
-    public func scan() {}
+    public func scan() {}  // Bonjour browsing is continuous
+
+    /// Browse again and pick up lights added to bridges we already know.
+    public func rescan() {
+        bonjour.restart()
+        lock.lock(); let known = paired; lock.unlock()
+        for (host, user) in known { loadLights(host: host, user: user) }
+    }
 
     private func bridge(id: String, host: String, name: String) {
         guard !bridges.contains(id) else { return }
@@ -104,11 +115,15 @@ public final class HueProvider: DeviceProvider {
     }
 
     private func loadLights(host: String, user: String) {
+        lock.lock(); paired[host] = user; lock.unlock()
         HTTP.request("GET", "http://\(host)/api/\(user)/lights") { [weak self] obj, _ in
             guard let self, let lights = obj as? [String: [String: Any]] else { return }
             for (lid, l) in lights.sorted(by: { $0.key < $1.key }) {
+                let uid = l.str("uniqueid") ?? "\(host)-\(lid)"
+                self.lock.lock(); let isNew = self.knownLights.insert(uid).inserted; self.lock.unlock()
+                guard isNew else { continue }
                 self.ctx?.found(HueLight(
-                    bridge: host, lightID: lid, uniqueID: l.str("uniqueid") ?? "\(host)-\(lid)",
+                    bridge: host, lightID: lid, uniqueID: uid,
                     name: l.str("name") ?? "Hue light \(lid)", type: l.str("type") ?? "",
                     model: l.str("productname") ?? l.str("modelid") ?? "Hue",
                     url: "http://\(host)/api/\(user)/lights/\(lid)"))
