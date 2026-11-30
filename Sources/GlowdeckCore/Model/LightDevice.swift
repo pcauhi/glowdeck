@@ -91,8 +91,6 @@ open class LightDevice: Identifiable, @unchecked Sendable {
     open func startNativeEffect(_ effect: NativeEffect, speed: Double, color: RGB) {}
     /// Called periodically and after the Mac wakes. Re-check the connection.
     open func healthCheck() {}
-    /// Release any OS resources (USB handles, sockets) before the Mac sleeps.
-    open func suspend() {}
 
     /// Change metadata from any queue: runs `body` on the main thread, then notifies the manager.
     public func updateMetadata(_ body: @escaping () -> Void = {}) {

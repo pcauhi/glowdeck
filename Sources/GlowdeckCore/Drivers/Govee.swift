@@ -35,7 +35,7 @@ public final class GoveeProvider: DeviceProvider {
     private let q = DispatchQueue(label: "glowdeck.govee")
     private var listener: UDPSocket?
     private var sender: UDPSocket?
-    private var known = Set<String>()
+    private var known: [String: String] = [:]  // device → host
     private var ctx: ProviderContext?
     public init() {}
 
@@ -56,8 +56,10 @@ public final class GoveeProvider: DeviceProvider {
     private func handle(_ data: Data, from ip: String) {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let msg = obj.dict("msg"), msg.str("cmd") == "scan", let d = msg.dict("data"),
-              let id = d.str("device"), !known.contains(id), let sender else { return }
-        known.insert(id)
-        ctx?.found(GoveeLight(deviceID: id, host: d.str("ip") ?? ip, sku: d.str("sku") ?? "light", socket: sender))
+              let id = d.str("device"), let sender else { return }
+        let host = d.str("ip") ?? ip
+        // New light, or a known one at a new address (DHCP).
+        guard known.updateValue(host, forKey: id) != host else { return }
+        ctx?.found(GoveeLight(deviceID: id, host: host, sku: d.str("sku") ?? "light", socket: sender))
     }
 }

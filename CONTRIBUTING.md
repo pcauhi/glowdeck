@@ -39,6 +39,8 @@ Then add the provider to the list in `LightManager.init`.
 Rules of thumb:
 
 - **Metadata lives on the main thread.** Change `name`, `model`, `ledCount` or `nativeEffects` with `updateMetadata { … }` and reachability with `setReachable(_:)`; both are safe from any queue.
+- **Offline means no answer.** Call `setReachable(false)` only on a transport failure (`HTTP.request` code 0, a dead socket), never on a 4xx: the manager re-applies state when a light comes back, and a rejected request would make it flap.
+- **Addresses change.** If a light you already reported shows up at a new IP (DHCP), report it again with `ctx.found`; the manager swaps the handle by `id`.
 - **Never block the caller.** Do I/O on `queue` (every device has one), or use `HTTP.request` / `UDPSocket`.
 - **Coalesce writes** for slow devices with `HTTP.Coalescer` so slider drags don't pile up.
 - **Pairing** (buttons, tokens): call `ctx.needsPairing(Pairing(...))`, store secrets with `Credentials.set`, never in `state.json`.

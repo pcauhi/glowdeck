@@ -29,7 +29,9 @@ public final class HALight: LightDevice, @unchecked Sendable {
         writes.submit { [base, token] done in
             HTTP.request("POST", "\(base)/api/services/light/\(service)", json: body,
                          headers: ["Authorization": "Bearer \(token)"]) { [weak self] _, code in
-                self?.setReachable(code == 200)
+                // HA answers 4xx/5xx for a bad call; only no answer at all means it's gone.
+                if code != 200 { log.notice("home assistant \(service, privacy: .public): HTTP \(code)") }
+                self?.setReachable(code != 0)
                 done()
             }
         }
@@ -54,7 +56,7 @@ public final class HALight: LightDevice, @unchecked Sendable {
     public override func healthCheck() {
         HTTP.request("GET", "\(base)/api/states/\(entity)", headers: ["Authorization": "Bearer \(token)"]) { [weak self] obj, code in
             let state = (obj as? [String: Any])?.str("state")
-            self?.setReachable(code == 200 && state != "unavailable")
+            self?.setReachable(code != 0 && state != "unavailable")
         }
     }
 }

@@ -41,7 +41,7 @@ public enum LIFXProtocol {
 
 public final class LIFXLight: LightDevice, @unchecked Sendable {
     private let mac: [UInt8]
-    private let host: String
+    let host: String
     private weak var socket: UDPSocket?
     private var color = RGB.white
     private var bri = 1.0
@@ -119,7 +119,8 @@ public final class LIFXProvider: DeviceProvider {
         if let l = lights[key] { l.lastSeen = Date() }
         switch type {
         case LIFXProtocol.Message.stateService.rawValue:
-            if lights[key] == nil {
+            // New light, or a known one that got a new address (DHCP): hand the manager a fresh handle.
+            if lights[key]?.host != ip {
                 let l = LIFXLight(mac: mac, host: ip, socket: socket)
                 lights[key] = l
                 ctx?.found(l)

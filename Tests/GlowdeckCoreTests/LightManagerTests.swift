@@ -78,12 +78,37 @@ struct LightManagerTests {
         try await Task.sleep(for: .milliseconds(100))
         #expect(m.previews.latest[d.id] == [RGB(0, 0, 255)])
     }
+
+    /// A built-in effect picked for a whole room only starts on lights that have it; others show the colour.
+    @Test func nativeEffectOnlyOnLightsThatHaveIt() async throws {
+        let fx = NativeEffect(id: "test.flames", name: "Flames")
+        let panel = RecordingLight("test:panel", effects: [fx]), bulb = RecordingLight("test:bulb")
+        let m = LightManager(providers: [OneLightProvider(panel, bulb)])
+        m.start()
+        try await Task.sleep(for: .milliseconds(100))
+        panel.log.removeAll(); bulb.log.removeAll()
+
+        m.update(.all) { $0.power = true; $0.mode = .native; $0.nativeEffect = fx; $0.color = RGB(1, 2, 3) }
+        #expect(panel.log.contains("effect test.flames"))
+        #expect(!bulb.log.contains { $0.hasPrefix("effect") })
+        #expect(bulb.log.contains("color 010203"))
+    }
 }
 
 private final class OneLightProvider: DeviceProvider {
     let family = "Test"
-    let light: LightDevice
-    init(_ light: LightDevice) { self.light = light }
-    func start(_ context: ProviderContext) { context.found(light) }
+    let lights: [LightDevice]
+    init(_ lights: LightDevice...) { self.lights = lights }
+    func start(_ context: ProviderContext) { lights.forEach(context.found) }
     func scan() {}
+}
+
+private final class RecordingLight: LightDevice, @unchecked Sendable {
+    var log: [String] = []
+    init(_ id: String, effects: [NativeEffect] = []) {
+        super.init(id: id, brand: "Test", name: id, kind: .bulb, capabilities: [.color, .brightness])
+        nativeEffects = effects
+    }
+    override func setColor(_ c: RGB) { log.append("color \(c.hex.dropFirst().lowercased())") }
+    override func startNativeEffect(_ e: NativeEffect, speed: Double, color: RGB) { log.append("effect \(e.id)") }
 }

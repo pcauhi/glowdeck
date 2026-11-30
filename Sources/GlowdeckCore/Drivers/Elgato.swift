@@ -32,7 +32,8 @@ public final class ElgatoLight: LightDevice, @unchecked Sendable {
         let body: [String: Any] = ["numberOfLights": 1, "lights": [light]]
         writes.submit { [base] done in
             HTTP.request("PUT", "\(base)/elgato/lights", json: body) { [weak self] _, code in
-                self?.setReachable(code == 200)
+                if code != 200 { log.notice("elgato \(base, privacy: .public): HTTP \(code)") }
+                self?.setReachable(code != 0)
                 done()
             }
         }
@@ -43,14 +44,15 @@ public final class ElgatoLight: LightDevice, @unchecked Sendable {
     public override func setColor(_ c: RGB) { queue.async { [self] in on = true; color = c; push() } }
 
     public override func healthCheck() {
-        HTTP.request("GET", "\(base)/elgato/accessory-info") { [weak self] _, code in self?.setReachable(code == 200) }
+        HTTP.request("GET", "\(base)/elgato/accessory-info") { [weak self] _, code in self?.setReachable(code != 0) }
     }
 }
 
 public final class ElgatoProvider: DeviceProvider {
     public let family = "Elgato"
     private let bonjour = Bonjour()
-    private var known = Set<String>()
+    private let lock = NSLock()
+    private var known: [String: String] = [:]  // serial → base URL
     private var ctx: ProviderContext?
     public init() {}
 
@@ -66,12 +68,13 @@ public final class ElgatoProvider: DeviceProvider {
         HTTP.request("GET", "\(base)/elgato/accessory-info") { [weak self] obj, _ in
             guard let self, let info = obj as? [String: Any] else { return }
             let serial = info.str("serialNumber") ?? base
-            guard !self.known.contains(serial) else { return }
+            self.lock.lock(); let seen = self.known[serial] == base; self.lock.unlock()
+            guard !seen else { return }
             HTTP.request("GET", "\(base)/elgato/lights") { [weak self] lights, _ in
                 guard let self else { return }
                 let first = ((lights as? [String: Any])?["lights"] as? [[String: Any]])?.first
                 let isColor = first?["hue"] != nil
-                self.known.insert(serial)
+                self.lock.lock(); self.known[serial] = base; self.lock.unlock()
                 let product = info.str("productName") ?? "Elgato light"
                 let name = (info.str("displayName")).flatMap { $0.isEmpty ? nil : $0 } ?? product
                 self.ctx?.found(ElgatoLight(serial: serial, base: base, name: name, product: product, isColor: isColor))
