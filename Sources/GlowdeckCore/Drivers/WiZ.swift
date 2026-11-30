@@ -5,6 +5,7 @@ public final class WiZLight: LightDevice, @unchecked Sendable {
     private let host: String
     private weak var socket: UDPSocket?
     var lastSeen = Date()
+    private var lastPing = Date.distantPast
 
     static let scenes: [(Int, String)] = [
         (1, "Ocean"), (2, "Romance"), (3, "Sunset"), (4, "Party"), (5, "Fireplace"), (6, "Cozy"),
@@ -49,7 +50,10 @@ public final class WiZLight: LightDevice, @unchecked Sendable {
             if let d = try? JSONSerialization.data(withJSONObject: ["method": "getPilot", "params": [:]]) {
                 socket?.send(d, to: host, port: 38899)
             }
-            setReachable(Date().timeIntervalSince(lastSeen) < 45)
+            // Reachable if it answered the previous check (works at any check interval) or was heard from lately.
+            let now = Date()
+            setReachable(lastSeen > lastPing || now.timeIntervalSince(lastSeen) < 45)
+            lastPing = now
         }
     }
 }

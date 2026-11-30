@@ -55,4 +55,35 @@ struct LightManagerTests {
         #expect(m.target == .all)
         #expect(m.states[d.id] == nil)
     }
+
+    /// With nothing animating the render timer is suspended, so still previews must be pushed on change.
+    @Test func previewsFollowStateWithAndWithoutRenderLoop() async throws {
+        let d = lamp()
+        let m = LightManager(providers: [OneLightProvider(d)])
+        m.start()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(m.devices.count == 1)
+
+        m.update(.all) { $0.power = true; $0.mode = .solid; $0.color = RGB(255, 0, 0) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(m.previews.latest[d.id] == [RGB(255, 0, 0)])
+
+        m.update(.all) { $0.mode = .effect; $0.effect = .rainbow; $0.speed = 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        let a = m.previews.latest[d.id]
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(a != nil && m.previews.latest[d.id] != a)  // the render loop is running
+
+        m.update(.all) { $0.mode = .solid; $0.color = RGB(0, 0, 255) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(m.previews.latest[d.id] == [RGB(0, 0, 255)])
+    }
+}
+
+private final class OneLightProvider: DeviceProvider {
+    let family = "Test"
+    let light: LightDevice
+    init(_ light: LightDevice) { self.light = light }
+    func start(_ context: ProviderContext) { context.found(light) }
+    func scan() {}
 }

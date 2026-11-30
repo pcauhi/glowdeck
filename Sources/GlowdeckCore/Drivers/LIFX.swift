@@ -48,6 +48,7 @@ public final class LIFXLight: LightDevice, @unchecked Sendable {
     private var seq: UInt8 = 0
     private var lastLabel = ""
     var lastSeen = Date()
+    private var lastPing = Date.distantPast
 
     init(mac: [UInt8], host: String, socket: UDPSocket) {
         self.mac = mac
@@ -82,7 +83,10 @@ public final class LIFXLight: LightDevice, @unchecked Sendable {
     public override func healthCheck() {
         queue.async { [self] in
             send(.get)
-            setReachable(Date().timeIntervalSince(lastSeen) < 45)
+            // Reachable if it answered the previous check (works at any check interval) or was heard from lately.
+            let now = Date()
+            setReachable(lastSeen > lastPing || now.timeIntervalSince(lastSeen) < 45)
+            lastPing = now
         }
     }
 }

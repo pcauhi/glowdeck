@@ -92,7 +92,7 @@ struct LightsPage: View {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel(title: "Themes", symbol: "paintpalette.fill")
-                        ThemeGrid(target: target, columns: 5)
+                        ThemeGrid(target: target, columns: 5).glassGroup(spacing: 8)
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel(title: "Controls", symbol: "slider.horizontal.3")
@@ -117,9 +117,8 @@ struct LightsPage: View {
                 }
             }
             .padding(24)
-            .glassGroup(spacing: 14)
         }
-        .background(AmbientGlow(deviceIDs: devices.map(\.id)))
+        .background(AmbientGlow(previews: lights.previews, deviceIDs: devices.map(\.id)))
     }
 }
 

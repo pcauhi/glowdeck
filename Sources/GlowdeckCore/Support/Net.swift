@@ -169,8 +169,14 @@ public final class Bonjour: @unchecked Sendable {
 
     private func start(_ type: String, found: @escaping (Service) -> Void) -> NWBrowser {
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: type, domain: "local."), using: .tcp)
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            for r in results { self?.resolve(r, found: found) }
+        // Only resolve what's new or changed (a TXT or interface change), not every service on each change.
+        b.browseResultsChangedHandler = { [weak self] _, changes in
+            for change in changes {
+                switch change {
+                case .added(let r), .changed(old: _, new: let r, flags: _): self?.resolve(r, found: found)
+                default: break
+                }
+            }
         }
         b.start(queue: queue)
         return b
