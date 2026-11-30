@@ -20,8 +20,8 @@ public final class LightManager: ObservableObject {
     @Published public var followDisplaySleep = true { didSet { save(); reapplyAll() } }
     /// Master switch from the menu bar.
     @Published public var masterPower = true { didSet { save(); reapplyAll() } }
-    /// Live colours per device for previews (updated ~10×/s).
-    @Published public private(set) var preview: [String: [RGB]] = [:]
+    /// Live colours per device for previews (updated ~10×/s). Observe this, not the manager, in preview views.
+    public let previews = PreviewStore()
     @Published public private(set) var displaysAsleep = false
     @Published public private(set) var customNames: [String: String] = [:]
 
@@ -223,7 +223,7 @@ public final class LightManager: ObservableObject {
             // A solid frame first stops any firmware effect still running on the light. Use the colour the
             // effect is showing right now so a re-apply (reconnect, wake) doesn't blink.
             if full {
-                let current = preview[d.id].map(RGB.average)
+                let current = previews.latest[d.id].map(RGB.average)
                     ?? s.effect.color(at: 0, index: 0, phase: 0, s.color, s.color2)
                 d.setColor(current)
             }
@@ -279,7 +279,7 @@ public final class LightManager: ObservableObject {
         if wantPreview {
             rLastPreview = now
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated { self?.preview = newPreview }
+                MainActor.assumeIsolated { self?.previews.push(newPreview) }
             }
         }
     }

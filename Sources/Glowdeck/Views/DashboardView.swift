@@ -119,17 +119,7 @@ struct LightsPage: View {
             .padding(24)
             .glassGroup(spacing: 14)
         }
-        .background(ambient(devices))
-    }
-
-    /// Soft glow of the current light colours behind the glass.
-    private func ambient(_ devices: [LightDevice]) -> some View {
-        let cs = devices.compactMap { lights.preview[$0.id].map(RGB.average) }
-        let colors = cs.isEmpty ? [Color.gray.opacity(0.2), .clear] : cs.map { Color($0).opacity(0.35) } + [.clear]
-        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-            .blur(radius: 60)
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: cs)
+        .background(AmbientGlow(deviceIDs: devices.map(\.id)))
     }
 }
 
@@ -143,7 +133,7 @@ struct DeviceCard: View {
     var body: some View {
         let s = lights.state(of: device)
         VStack(alignment: .leading, spacing: 12) {
-            LEDBar(colors: s.power && lights.masterPower ? (lights.preview[device.id] ?? [s.color]) : [], height: 8)
+            LiveLEDBar(deviceID: device.id, on: s.power && lights.masterPower, fallback: s.color, height: 8)
             HStack(spacing: 10) {
                 Image(systemName: device.kind.symbol)
                     .font(.system(size: 18))

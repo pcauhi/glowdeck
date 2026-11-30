@@ -137,3 +137,44 @@ final class ColorPanelBridge: NSObject {
         handler?(RGB(Color(nsColor: sender.color)))
     }
 }
+
+// MARK: - Live previews
+// These are the only views that observe `PreviewStore`, so its ~10×/s updates redraw just these.
+
+/// LED bar showing a device's live colours.
+struct LiveLEDBar: View {
+    @EnvironmentObject var previews: PreviewStore
+    var deviceID: String
+    var on: Bool
+    var fallback: RGB
+    var height: CGFloat = 6
+    var body: some View {
+        LEDBar(colors: on ? (previews.colors[deviceID] ?? [fallback]) : [], height: height)
+    }
+}
+
+/// SF Symbol tinted with a device's current average colour (plain when `deviceID` is nil).
+struct LiveTintedIcon: View {
+    @EnvironmentObject var previews: PreviewStore
+    var symbol: String
+    var deviceID: String?
+    var body: some View {
+        let colors = deviceID.flatMap { previews.colors[$0] } ?? []
+        Image(systemName: symbol).font(.system(size: 10))
+            .foregroundStyle(colors.isEmpty ? Color.primary : Color(RGB.average(colors)))
+    }
+}
+
+/// Soft glow of the current light colours behind the dashboard glass.
+struct AmbientGlow: View {
+    @EnvironmentObject var previews: PreviewStore
+    var deviceIDs: [String]
+    var body: some View {
+        let cs = deviceIDs.compactMap { previews.colors[$0].map(RGB.average) }
+        let colors = cs.isEmpty ? [Color.gray.opacity(0.2), .clear] : cs.map { Color($0).opacity(0.35) } + [.clear]
+        LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .blur(radius: 60)
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.6), value: cs)
+    }
+}
