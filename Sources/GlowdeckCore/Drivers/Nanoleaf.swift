@@ -20,7 +20,8 @@ public final class NanoleafLight: LightDevice, @unchecked Sendable {
     private func put(_ path: String, _ body: [String: Any]) {
         writes.submit { [base] done in
             HTTP.request("PUT", "\(base)\(path)", json: body) { [weak self] _, code in
-                self?.setReachable(code == 204 || code == 200)
+                if code != 204 && code != 200 { log.notice("nanoleaf \(path, privacy: .public): HTTP \(code)") }
+                self?.setReachable(code != 0)
                 done()
             }
         }
@@ -39,14 +40,15 @@ public final class NanoleafLight: LightDevice, @unchecked Sendable {
     }
 
     public override func healthCheck() {
-        HTTP.request("GET", "\(base)/state/on") { [weak self] _, code in self?.setReachable(code == 200) }
+        HTTP.request("GET", "\(base)/state/on") { [weak self] _, code in self?.setReachable(code != 0) }
     }
 }
 
 public final class NanoleafProvider: DeviceProvider {
     public let family = "Nanoleaf"
     private let bonjour = Bonjour()
-    private var known = Set<String>()
+    private let lock = NSLock()
+    private var known: [String: String] = [:]  // id → host
     private var ctx: ProviderContext?
     public init() {}
 
@@ -62,10 +64,11 @@ public final class NanoleafProvider: DeviceProvider {
     public func rescan() { bonjour.restart() }
 
     private func found(id: String, host: String, name: String, model: String) {
-        guard !known.contains(id) else { return }
+        lock.lock(); let seen = known[id] == host; lock.unlock()
+        guard !seen else { return }  // a known panel at a new address (DHCP) gets a fresh handle
         let key = "nanoleaf:\(id)"
         if let token = Credentials.get(key) {
-            known.insert(id)
+            lock.lock(); known[id] = host; lock.unlock()
             ctx?.found(NanoleafLight(id: id, base: "\(host)/api/v1/\(token)", name: name, model: model))
             return
         }

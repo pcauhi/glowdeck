@@ -27,9 +27,11 @@ public final class HueLight: LightDevice, @unchecked Sendable {
         b["transitiontime"] = 4  // ×100 ms; smooths the low update rate
         writes.submit { [url] done in
             HTTP.request("PUT", "\(url)/state", json: b) { [weak self] obj, code in
-                // The bridge answers 200 even for unreachable lights; check for an error entry.
-                let failed = (obj as? [[String: Any]])?.contains { $0["error"] != nil } ?? false
-                self?.setReachable(code == 200 && !failed)
+                // An error entry is a rejected parameter, not an offline light: the health check reads the
+                // bridge's own `reachable` flag for that. Only a missing answer means the bridge is gone.
+                let errors = (obj as? [[String: Any]])?.compactMap { $0.dict("error")?.str("description") } ?? []
+                if !errors.isEmpty { log.notice("hue: \(errors.joined(separator: "; "), privacy: .public)") }
+                if code == 0 { self?.setReachable(false) }
                 done()
             }
         }
@@ -48,6 +50,7 @@ public final class HueLight: LightDevice, @unchecked Sendable {
     }
 
     public override func startNativeEffect(_ effect: NativeEffect, speed: Double, color: RGB) {
+        guard effect.id == "hue.colorloop" else { return }
         put(["on": true, "effect": "colorloop"])
     }
 
@@ -62,10 +65,10 @@ public final class HueLight: LightDevice, @unchecked Sendable {
 public final class HueProvider: DeviceProvider {
     public let family = "Philips Hue"
     private let bonjour = Bonjour()
-    private var bridges = Set<String>()
+    private var bridges: [String: String] = [:]  // bridge id → host
     /// host → username of every paired bridge, and the lights already reported.
     private var paired: [String: String] = [:]
-    private var knownLights = Set<String>()
+    private var knownLights: [String: String] = [:]  // light unique id → bridge host
     private let lock = NSLock()
     private var ctx: ProviderContext?
     public init() {}
@@ -87,10 +90,14 @@ public final class HueProvider: DeviceProvider {
     }
 
     private func bridge(id: String, host: String, name: String) {
-        guard !bridges.contains(id) else { return }
+        lock.lock(); let seen = bridges[id] == host; lock.unlock()
+        guard !seen else { return }  // a known bridge at a new address (DHCP) reloads its lights there
         let key = "hue:\(id)"
         if let user = Credentials.get(key) {
-            bridges.insert(id)
+            lock.lock()
+            if let old = bridges[id] { paired[old] = nil }
+            bridges[id] = host
+            lock.unlock()
             loadLights(host: host, user: user)
             return
         }
@@ -120,7 +127,7 @@ public final class HueProvider: DeviceProvider {
             guard let self, let lights = obj as? [String: [String: Any]] else { return }
             for (lid, l) in lights.sorted(by: { $0.key < $1.key }) {
                 let uid = l.str("uniqueid") ?? "\(host)-\(lid)"
-                self.lock.lock(); let isNew = self.knownLights.insert(uid).inserted; self.lock.unlock()
+                self.lock.lock(); let isNew = self.knownLights.updateValue(host, forKey: uid) != host; self.lock.unlock()
                 guard isNew else { continue }
                 self.ctx?.found(HueLight(
                     bridge: host, lightID: lid, uniqueID: uid,

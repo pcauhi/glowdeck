@@ -3,7 +3,8 @@ import Network
 
 /// Yeelight (Xiaomi) bulbs and strips. Enable "LAN Control" in the Yeelight app first.
 /// Discovery: SSDP-like M-SEARCH on 239.255.255.250:1982. Control: JSON lines over TCP 55443.
-/// The bulbs allow ~60 commands per minute, so effects stream at 1 fps with smooth transitions.
+/// The bulbs allow ~60 commands per minute in total, so effects stream at 0.5 fps with smooth transitions
+/// (leaving room for power/brightness/health commands).
 public final class YeelightLight: LightDevice, @unchecked Sendable {
     private let host: String
     private let port: UInt16
@@ -16,22 +17,40 @@ public final class YeelightLight: LightDevice, @unchecked Sendable {
         super.init(id: "yeelight:\(id)", brand: "Yeelight", name: name.isEmpty ? "Yeelight \(model)" : name,
                    model: model, kind: model.contains("strip") ? .strip : .bulb,
                    capabilities: color ? [.color, .brightness] : [.temperature, .brightness],
-                   maxFPS: 1, address: host)
+                   maxFPS: 0.5, address: host)
     }
 
     private func connection() -> NWConnection {
         if let c = conn, c.state != .cancelled { return c }
         let c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        c.stateUpdateHandler = { [weak self] state in
+        c.stateUpdateHandler = { [weak self, weak c] state in
+            guard let self, let c else { return }
             switch state {
-            case .ready: self?.setReachable(true)
-            case .failed, .cancelled: self?.setReachable(false); self?.conn = nil
+            case .ready:
+                setReachable(true)
+            case .waiting:
+                // Can't connect right now (refused, no route); NWConnection would wait forever. Drop it and
+                // let the next command try again.
+                setReachable(false)
+                c.cancel()
+            case .failed, .cancelled:
+                setReachable(false)
+                if conn === c { conn = nil }
             default: break
             }
         }
         c.start(queue: queue)
+        receive(c)
         conn = c
         return c
+    }
+
+    /// The bulb answers every command (and sends notifications); read and drop them so its buffer doesn't fill.
+    private func receive(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, done, error in
+            if done || error != nil { c.cancel(); return }
+            self?.receive(c)
+        }
     }
 
     private func call(_ method: String, _ params: [Any]) {
@@ -60,7 +79,7 @@ public final class YeelightProvider: DeviceProvider {
     public let family = "Yeelight"
     private let q = DispatchQueue(label: "glowdeck.yeelight")
     private var socket: UDPSocket?
-    private var known = Set<String>()
+    private var known: [String: String] = [:]  // id → host
     private var ctx: ProviderContext?
     public init() {}
 
@@ -83,10 +102,11 @@ public final class YeelightProvider: DeviceProvider {
             guard let i = line.firstIndex(of: ":") else { continue }
             h[line[..<i].lowercased()] = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
         }
-        guard let id = h["id"], !known.contains(id), let loc = h["location"],
+        guard let id = h["id"], let loc = h["location"],
               let url = URL(string: loc.replacingOccurrences(of: "yeelight://", with: "http://")),
               let host = url.host else { return }
-        known.insert(id)
+        // New light, or a known one at a new address (DHCP).
+        guard known.updateValue(host, forKey: id) != host else { return }
         let support = h["support"] ?? ""
         ctx?.found(YeelightLight(id: id, host: host, port: UInt16(url.port ?? 55443), name: h["name"] ?? "",
                                  model: h["model"] ?? "bulb", color: support.contains("set_rgb")))

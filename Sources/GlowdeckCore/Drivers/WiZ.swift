@@ -2,7 +2,7 @@ import Foundation
 
 /// WiZ (Philips WiZ, many "Works with WiZ" bulbs and strips). JSON over UDP 38899, no pairing.
 public final class WiZLight: LightDevice, @unchecked Sendable {
-    private let host: String
+    let host: String
     private weak var socket: UDPSocket?
     var lastSeen = Date()
     private var lastPing = Date.distantPast
@@ -82,7 +82,8 @@ public final class WiZProvider: DeviceProvider {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = obj.dict("result"), let socket else { return }
         guard let mac = result.str("mac") else { return }
-        if let l = lights[mac] { l.lastSeen = Date(); return }
+        if let l = lights[mac], l.host == ip { l.lastSeen = Date(); return }
+        // New light, or a known one that got a new address (DHCP): hand the manager a fresh handle.
         guard obj.str("method") == "getSystemConfig" else { return }
         let l = WiZLight(mac: mac, host: ip, module: result.str("moduleName") ?? "", socket: socket)
         lights[mac] = l

@@ -11,6 +11,10 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
     private var missedChecks = 0
     /// LED count as the bar reported it; the queue's own copy (`ledCount` is main-thread metadata).
     private var barLEDs = 75
+    /// Newest frame not yet written. Set-report is synchronous and can be slower than the render loop
+    /// (busy hub, KVM), so frames are coalesced: at most one write is queued, and it sends the latest frame.
+    private let frameLock = NSLock()
+    private var pendingFrame: [RGB]?
 
     fileprivate init(hid: IOHIDDevice, location: Int) {
         self.hid = hid
@@ -84,16 +88,29 @@ public final class RobobloqLight: LightDevice, @unchecked Sendable {
     }
 
     public override func setFrame(_ colors: [RGB]) {
-        queue.async { [self] in send(RobobloqProtocol.frame(colors, seq: nextSeq())) }
+        frameLock.lock()
+        let scheduled = pendingFrame != nil
+        pendingFrame = colors
+        frameLock.unlock()
+        guard !scheduled else { return }
+        queue.async { [self] in
+            frameLock.lock()
+            let frame = pendingFrame
+            pendingFrame = nil
+            frameLock.unlock()
+            if let frame { send(RobobloqProtocol.frame(frame, seq: nextSeq())) }
+        }
     }
 
     public override func startNativeEffect(_ effect: NativeEffect, speed: Double, color: RGB) {
         guard let i = nativeEffects.firstIndex(of: effect) else { return }
         queue.async { [self] in
             send(RobobloqProtocol.solid(color, ledCount: barLEDs, seq: nextSeq()))
-            Thread.sleep(forTimeInterval: 0.03)
-            send(RobobloqProtocol.effectSpeed(speed, seq: nextSeq()))
-            send(RobobloqProtocol.builtinEffect(UInt8(i), seq: nextSeq()))
+            // Give the bar a moment between commands without blocking the queue.
+            queue.asyncAfter(deadline: .now() + 0.03) { [self] in
+                send(RobobloqProtocol.effectSpeed(speed, seq: nextSeq()))
+                send(RobobloqProtocol.builtinEffect(UInt8(i), seq: nextSeq()))
+            }
         }
     }
 

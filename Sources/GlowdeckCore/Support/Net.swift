@@ -97,6 +97,8 @@ public enum HTTP {
         return URLSession(configuration: c)
     }()
 
+    /// `completion` gets the parsed JSON and the status code, which is 0 when no HTTP response arrived at all
+    /// (timeout, refused, no route). Only that means the light is unreachable; a 4xx is a bad request.
     public static func request(_ method: String, _ url: String, json: Any? = nil, headers: [String: String] = [:],
                                completion: ((Any?, Int) -> Void)? = nil) {
         guard let u = URL(string: url) else { completion?(nil, 0); return }

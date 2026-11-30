@@ -24,7 +24,8 @@ public final class WLEDLight: LightDevice, @unchecked Sendable {
     private func post(_ state: [String: Any]) {
         writes.submit { [host] done in
             HTTP.request("POST", "http://\(host)/json/state", json: state) { [weak self] _, code in
-                self?.setReachable(code == 200)
+                if code != 200 { log.notice("wled \(host, privacy: .public): HTTP \(code)") }
+                self?.setReachable(code != 0)
                 done()
             }
         }
@@ -62,14 +63,15 @@ public final class WLEDLight: LightDevice, @unchecked Sendable {
     }
 
     public override func healthCheck() {
-        HTTP.request("GET", "http://\(host)/json/info") { [weak self] _, code in self?.setReachable(code == 200) }
+        HTTP.request("GET", "http://\(host)/json/info") { [weak self] _, code in self?.setReachable(code != 0) }
     }
 }
 
 public final class WLEDProvider: DeviceProvider {
     public let family = "WLED"
     private let bonjour = Bonjour()
-    private var known = Set<String>()
+    private let lock = NSLock()
+    private var known: [String: String] = [:]  // mac → host
     private var ctx: ProviderContext?
     public init() {}
 
@@ -83,8 +85,10 @@ public final class WLEDProvider: DeviceProvider {
 
     private func probe(_ host: String) {
         HTTP.request("GET", "http://\(host)/json/info") { [weak self] obj, _ in
-            guard let self, let info = obj as? [String: Any], let mac = info.str("mac"), !self.known.contains(mac) else { return }
-            self.known.insert(mac)
+            guard let self, let info = obj as? [String: Any], let mac = info.str("mac") else { return }
+            // New light, or a known one at a new address (DHCP).
+            self.lock.lock(); let isNew = self.known.updateValue(host, forKey: mac) != host; self.lock.unlock()
+            guard isNew else { return }
             let leds = info.dict("leds")?.int("count") ?? 30
             self.ctx?.found(WLEDLight(mac: mac, host: host, name: info.str("name") ?? "WLED",
                                       ledCount: leds, version: info.str("ver") ?? ""))

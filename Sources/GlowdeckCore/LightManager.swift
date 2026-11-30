@@ -104,9 +104,14 @@ public final class LightManager: ObservableObject {
         healthTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.healthTick() }
         }
-        // Re-scan the network now and then so lights that join later show up.
+        // Re-scan the network now and then so lights that join later show up. While a light is offline, look
+        // harder (restart Bonjour) so one that came back at a new address (DHCP) is found again.
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.providers.forEach { $0.scan() } }
+            Task { @MainActor in
+                guard let self else { return }
+                let offline = self.devices.contains { !$0.isReachable }
+                self.providers.forEach { offline ? $0.rescan() : $0.scan() }
+            }
         }
         observeSleep()
         syncRender()
@@ -128,11 +133,18 @@ public final class LightManager: ObservableObject {
         let nc = NSWorkspace.shared.notificationCenter
         let sleep: (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.setDisplaysAsleep(true) } }
         let wake: (Notification) -> Void = { [weak self] _ in Task { @MainActor in self?.setDisplaysAsleep(false) } }
+        // The Mac can wake with the displays still off (dark wake, Power Nap, a network wake). Only call that
+        // "displays awake" if the display really is; screensDidWake follows when it lights up.
+        let systemWake: (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor in
+                if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { self?.setDisplaysAsleep(false) }
+            }
+        }
         observers += [
             nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: sleep),
             nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: sleep),
             nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: wake),
-            nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: wake),
+            nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: systemWake),
         ]
     }
 
@@ -165,7 +177,10 @@ public final class LightManager: ObservableObject {
             MainActor.assumeIsolated { if let d { self?.apply(to: d) } }
         }
         if let i = devices.firstIndex(where: { $0.id == d.id }) {
-            devices[i] = d  // same light, new handle (USB re-plug / KVM switch)
+            // Same light, new handle (USB re-plug / KVM switch / new IP address). The old one goes quiet.
+            devices[i].onChange = nil
+            devices[i].onNeedsReapply = nil
+            devices[i] = d
         } else {
             devices.append(d)
         }
@@ -311,7 +326,12 @@ public final class LightManager: ObservableObject {
                 d.setColor(current)
             }
         case .native:
-            if let e = s.nativeEffect, full || previous?.nativeEffect != e || previous?.speed != s.speed || previous?.color != s.color {
+            // A built-in effect picked for a room only runs on the lights that have it; the rest show the colour.
+            guard let e = s.nativeEffect, d.nativeEffects.contains(where: { $0.id == e.id }) else {
+                if full || previous?.color != s.color { d.setColor(s.color) }
+                return
+            }
+            if full || previous?.nativeEffect != e || previous?.speed != s.speed || previous?.color != s.color {
                 d.startNativeEffect(e, speed: s.speed, color: s.color)
             }
         }
