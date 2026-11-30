@@ -56,25 +56,24 @@ struct MenuView: View {
     private var targetBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                chip(.all, title: "All", symbol: "square.grid.2x2.fill", colors: [])
+                chip(.all, title: "All", symbol: "square.grid.2x2.fill")
                 ForEach(lights.rooms) { room in
-                    chip(.room(room.id), title: room.name, symbol: room.symbol, colors: [])
+                    chip(.room(room.id), title: room.name, symbol: room.symbol)
                 }
                 ForEach(lights.devices, id: \.id) { d in
                     chip(.device(d.id), title: lights.displayName(d), symbol: d.kind.symbol,
-                         colors: lights.preview[d.id] ?? [], offline: !d.isReachable)
+                         liveID: d.id, offline: !d.isReachable)
                 }
             }
             .padding(.vertical, 2)
         }
     }
 
-    private func chip(_ t: Target, title: String, symbol: String, colors: [RGB], offline: Bool = false) -> some View {
+    private func chip(_ t: Target, title: String, symbol: String, liveID: String? = nil, offline: Bool = false) -> some View {
         let on = lights.target == t
         return Button { lights.target = t } label: {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 10))
-                    .foregroundStyle(colors.isEmpty ? Color.primary : Color(RGB.average(colors)))
+                LiveTintedIcon(symbol: symbol, deviceID: liveID)
                 Text(title).font(.system(size: 11, weight: on ? .semibold : .regular)).lineLimit(1)
                 if offline { Circle().fill(.red).frame(width: 5, height: 5) }
             }

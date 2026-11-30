@@ -14,6 +14,12 @@ enum AppModel {
         } else {
             m = LightManager()
         }
+        // Previews only need publishing while one of our windows (menu panel or dashboard) is on screen.
+        m.previews.isVisible = {
+            NSApp.windows.contains { w in
+                w.isVisible && w.occlusionState.contains(.visible) && !w.className.contains("StatusBar")
+            }
+        }
         m.start()
         if isDemo { seedDemo(m) }
         return m
@@ -62,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.titlebarAppearsTransparent = true
         w.isOpaque = false
         w.backgroundColor = .clear
-        let host = NSHostingView(rootView: view.environmentObject(AppModel.lights))
+        let host = NSHostingView(rootView: view.environmentObject(AppModel.lights).environmentObject(AppModel.lights.previews))
         let fx = NSVisualEffectView()
         fx.material = .popover
         fx.blendingMode = .behindWindow
@@ -122,20 +128,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct GlowdeckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @ObservedObject private var lights = AppModel.lights
+    // Not observed here: observing at the App level re-evaluates every scene (and redraws the menu bar
+    // icon) on each change. Views observe what they need themselves.
+    private let lights = AppModel.lights
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView().environmentObject(lights)
+            MenuView().environmentObject(lights).environmentObject(lights.previews)
         } label: {
-            Image(systemName: lights.masterPower ? "light.max" : "light.min")
+            MenuBarIcon(lights: lights)
         }
         .menuBarExtraStyle(.window)
 
         Window("Glowdeck", id: "dashboard") {
-            DashboardView().environmentObject(lights)
+            DashboardView().environmentObject(lights).environmentObject(lights.previews)
         }
         .windowToolbarStyle(.unifiedCompact)
         .defaultSize(width: 1020, height: 680)
+    }
+}
+
+/// Menu bar icon. Redraws only when the master switch flips.
+struct MenuBarIcon: View {
+    let lights: LightManager
+    @State private var on = true
+
+    var body: some View {
+        Image(systemName: on ? "light.max" : "light.min")
+            .onReceive(lights.$masterPower.removeDuplicates()) { on = $0 }
     }
 }
